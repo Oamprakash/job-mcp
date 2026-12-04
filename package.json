@@ -1,0 +1,15 @@
+{
+  "name": "job-search-mcp",
+  "version": "0.1.0",
+  "description": "Personal MCP server that searches free public job-board APIs (Germany, Europe, remote, company career boards) from your AI assistant.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": { "node": ">=22.18" },
+  "bin": { "job-search-mcp": "src/index.ts" },
+  "scripts": {
+    "start": "node src/index.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc -p ."
+  }
+}

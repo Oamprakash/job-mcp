@@ -2,8 +2,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { htmlToText, matchesText, withinDays } from "../src/core.ts";
-import { openTo } from "../src/geo.ts";
-import { parseAdzuna, parseArbeitnow, parseHimalayas, parseHnComments, parseJobicy, parseJobsuche, parseJooble, parseRemoteOk, parseRemotive } from "../src/sources.ts";
+import { countryForPlace, inCountry, openTo } from "../src/geo.ts";
+import { joobleTarget, parseAdzuna, parseArbeitnow, parseHimalayas, parseHnComments, parseJobicy, parseJobsuche, parseJooble, parseRemoteOk, parseRemotive } from "../src/sources.ts";
 import { parseAshby, parseGreenhouse, parseLever, parsePersonio, parseRecruitee, parseWorkable, tokenGuesses } from "../src/companies.ts";
 
 test("html becomes readable text, including Greenhouse's escaped HTML", () => {
@@ -179,4 +179,29 @@ test("company boards: Greenhouse, Lever, Ashby, Workable, Recruitee, Personio", 
 
   assert.deepEqual(tokenGuesses("N26 GmbH"), ["n26", "n26gmbh", "n26-gmbh"]);
   assert.deepEqual(tokenGuesses("Mercedes-Benz Tech Innovation"), ["mercedesbenztechinnovation", "mercedes-benz-tech-innovation", "mercedes"]);
+});
+
+test("places map to countries; Jooble picks the right site and key", () => {
+  assert.equal(countryForPlace("Dubai"), "ae");
+  assert.equal(countryForPlace("Abu Dhabi, UAE"), "ae");
+  assert.equal(countryForPlace("Kuala Lumpur"), "my");
+  assert.equal(countryForPlace("KL"), "my");
+  assert.equal(countryForPlace("Cyberjaya, Selangor"), "my");
+  assert.equal(countryForPlace("Berlin"), "de");
+  assert.equal(countryForPlace("Chennai"), "in");
+  assert.equal(countryForPlace("Atlantis"), undefined);
+  assert.ok(inCountry("Dubai Internet City", "ae"));
+  assert.ok(inCountry("Petaling Jaya, Selangor", "my"));
+  assert.ok(!inCountry("Beirut, Lebanon", "ae"));
+  assert.ok(!inCountry("Klagenfurt", "my"), "kl only as a whole word");
+  assert.ok(openTo("Dubai", "ae"));
+  assert.ok(openTo("GCC", "ae"));
+
+  const env = { JOOBLE_KEYS: "my:K1,ae:K2" } as NodeJS.ProcessEnv;
+  assert.deepEqual(joobleTarget("my", env), { host: "my.jooble.org", key: "K1" });
+  assert.deepEqual(joobleTarget("ae", env), { host: "ae.jooble.org", key: "K2" });
+  assert.equal(joobleTarget("de", env), null);
+  assert.deepEqual(joobleTarget("de", { ...env, JOOBLE_API_KEY: "G" }), { host: "jooble.org", key: "G" });
+  assert.equal(joobleTarget("de", { JOOBLE_API_KEY: "G", JOOBLE_HOST: "my.jooble.org" }), null, "a Malaysia key isn't used for Germany");
+  assert.deepEqual(joobleTarget(undefined, { JOOBLE_API_KEY: "G", JOOBLE_HOST: "https://my.jooble.org/" }), { host: "my.jooble.org", key: "G" });
 });

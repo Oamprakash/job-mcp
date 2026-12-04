@@ -1,7 +1,7 @@
 // Public job sources. Each normalizes its results to Job; parse functions are exported for the tests.
 
 import { asArray, clean, htmlToText, matchesText, salaryText, toIso, type Http, type Job, type Query, type Source } from "./core.ts";
-import { countryName, openTo } from "./geo.ts";
+import { countryName, inCountry, openTo } from "./geo.ts";
 
 const enc = encodeURIComponent;
 const tagList = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.filter((t): t is string => typeof t === "string").map(clean).filter(Boolean) : undefined);
@@ -46,7 +46,7 @@ const arbeitnow: Source = {
       if (!matchesText(hay, q.text)) return false;
       if (q.remoteOnly && !j.remote) return false;
       if (q.location && !j.remote && !matchesText(j.location, q.location)) return false;
-      if (q.country && q.country !== "de" && !j.remote && !j.location.toLowerCase().includes((countryName(q.country) ?? "").toLowerCase())) return false;
+      if (q.country && q.country !== "de" && !j.remote && !inCountry(j.location, q.country)) return false;
       return true;
     });
   },
@@ -347,15 +347,40 @@ export function parseJooble(body: any): Job[] {
   });
 }
 
+/** JOOBLE_KEYS="my:KEY,ae:KEY" (one key per Jooble country site), plus or instead of JOOBLE_API_KEY + JOOBLE_HOST. */
+export function joobleKeys(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const keys: Record<string, string> = {};
+  for (const pair of (env.JOOBLE_KEYS ?? "").split(",")) {
+    const [cc, key] = pair.split(":").map((x) => x?.trim());
+    if (cc && key && /^[a-z]{2}$/i.test(cc)) keys[cc.toLowerCase()] = key;
+  }
+  return keys;
+}
+
+/** Which Jooble site and key to use for a search, or null when there's no key for it. */
+export function joobleTarget(country: string | undefined, env: NodeJS.ProcessEnv = process.env): { host: string; key: string } | null {
+  const keys = joobleKeys(env);
+  if (country && keys[country]) return { host: `${country}.jooble.org`, key: keys[country] };
+  if (env.JOOBLE_API_KEY) {
+    const host = (env.JOOBLE_HOST || "jooble.org").replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+    const hostCountry = host.match(/^([a-z]{2})\.jooble\.org$/)?.[1];
+    // A key for one country's site shouldn't be used to search another country.
+    if (country && hostCountry && hostCountry !== country) return null;
+    return { host, key: env.JOOBLE_API_KEY };
+  }
+  return null;
+}
+
 const jooble: Source = {
   id: "jooble",
   name: "Jooble",
-  coverage: "Job-search aggregator in 60+ countries, including Malaysia; the host picks the country (e.g. my.jooble.org)",
+  coverage: "Job-search aggregator in 60+ countries, including Malaysia (my.jooble.org) and the UAE (ae.jooble.org); one key per country site",
   terms: "Free key on request (jooble.org/api/about), meant for webmasters; keys have small request limits, so results are cached 12h.",
-  unavailable: () => (process.env.JOOBLE_API_KEY ? null : "set JOOBLE_API_KEY (and optionally JOOBLE_HOST, e.g. my.jooble.org)"),
+  unavailable: () => (process.env.JOOBLE_API_KEY || Object.keys(joobleKeys()).length ? null : "set JOOBLE_KEYS (e.g. my:KEY,ae:KEY) or JOOBLE_API_KEY"),
   async search(q, http) {
-    const host = (process.env.JOOBLE_HOST || "jooble.org").replace(/^https?:\/\//, "").replace(/\/.*$/, "");
-    const body = await http.json(`https://${host}/api/${process.env.JOOBLE_API_KEY}`, {
+    const target = joobleTarget(q.country);
+    if (!target) return [];
+    const body = await http.json(`https://${target.host}/api/${target.key}`, {
       ttlMinutes: 720,
       init: {
         method: "POST",

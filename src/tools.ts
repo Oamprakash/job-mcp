@@ -4,8 +4,9 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ATS, BOARD_URLS, dataDir, fetchBoard, tokenGuesses, validToken, Watchlist, type Ats } from "./companies.ts";
 import { matchesText, withinDays, Http, type Job, type Query, type Source } from "./core.ts";
-import { knownCountries, openTo } from "./geo.ts";
+import { countryForPlace, inCountry, knownCountries, openTo } from "./geo.ts";
 import { bool, int, str, strList, ToolError, type Tool } from "./mcp.ts";
+import { REGION_PRESETS } from "./presets.ts";
 import { SOURCES } from "./sources.ts";
 
 export const COMPANIES = "companies";
@@ -42,13 +43,13 @@ export function tools(deps: Deps): Tool[] {
       description:
         "Search all free public job sources at once and get one deduplicated list, newest first: Germany's federal job " +
         "board, Arbeitnow (Europe), remote boards (Himalayas, Remotive, Remote OK, Jobicy), the Hacker News hiring thread, " +
-        "Adzuna and Jooble when keys are set, and the career boards of companies on the user's watchlist. Each result has " +
+        "Adzuna when its key is set, and the career boards of companies on the user's watchlist. Each result has " +
         "an id for get_job, the link to apply, and its source. Use only_new for a daily check that shows only jobs not seen before.",
       inputSchema: {
         type: "object",
         properties: {
           query: { type: "string", description: "Role or keywords, e.g. 'android' or 'senior android kotlin'. Every word must match." },
-          location: { type: "string", description: "City or region, e.g. 'Berlin', 'Amsterdam', 'Kuala Lumpur'" },
+          location: { type: "string", description: "City or region, e.g. 'Berlin', 'Amsterdam', 'Kuala Lumpur', 'Dubai'. Known cities also set the country." },
           country: { type: "string", description: `Two-letter country code, e.g. de, nl, my, in. Remote jobs are kept only if open to it. Known: ${knownCountries().join(", ")}` },
           remote_only: { type: "boolean", description: "Only remote jobs" },
           sources: { type: "array", items: { type: "string", enum: sourceIds() }, description: "Limit to these sources (default: all that are available)" },
@@ -63,9 +64,12 @@ export function tools(deps: Deps): Tool[] {
       async handler(args) {
         const text = str(args.query, 100);
         if (!text) throw new ToolError("Give a query, e.g. 'android'.");
-        const country = str(args.country, 2)?.toLowerCase();
-        if (country && !/^[a-z]{2}$/.test(country)) throw new ToolError("country must be a two-letter code such as de, nl or my.");
-        const q: Query = { text, location: str(args.location, 80), country, remoteOnly: bool(args.remote_only) ?? false, maxAgeDays: int(args.posted_within_days, 1, 90) ?? 30 };
+        const location = str(args.location, 80);
+        const given = str(args.country, 2)?.toLowerCase();
+        if (given && !/^[a-z]{2}$/.test(given)) throw new ToolError("country must be a two-letter code such as de, nl, my or ae.");
+        const inferred = given ? undefined : countryForPlace(location);
+        const country = given ?? inferred;
+        const q: Query = { text, location, country, remoteOnly: bool(args.remote_only) ?? false, maxAgeDays: int(args.posted_within_days, 1, 90) ?? 30 };
         const limit = int(args.limit, 1, 100) ?? 30;
         const wanted = strList(args.sources)?.map((s) => s.toLowerCase());
         const unknown = wanted?.filter((s) => !sourceIds().includes(s)) ?? [];
@@ -102,7 +106,7 @@ export function tools(deps: Deps): Tool[] {
 
         const header = [
           `${all.length} job(s)${all.length > shown.length ? `, showing the newest ${shown.length}` : ""} for "${text}"` +
-            [q.location && ` in ${q.location}`, q.country && ` (${q.country})`, q.remoteOnly && ", remote only"].filter(Boolean).join("") + ".",
+            [q.location && ` in ${q.location}`, q.country && ` (${q.country}${inferred ? `, from "${q.location}"` : ""})`, q.remoteOnly && ", remote only"].filter(Boolean).join("") + ".",
           `By source: ${counts.join(", ") || "none"}.`,
           failures.length ? `Failed: ${failures.join("; ")}.` : "",
           skipped.length ? `Not used: ${skipped.join(", ")}.` : "",
@@ -191,7 +195,7 @@ export function tools(deps: Deps): Tool[] {
         let found: Array<{ ats: Ats; token: string; jobs: number }>;
         if (ats && token) {
           const jobs = await fetchBoard(deps.http, { ats, token, name }).catch((e) => {
-            throw new ToolError(`Couldn't read ${BOARD_URLS[ats].replace("{token}", token)}: ${(e as Error).message}`);
+            throw new ToolError(`Couldn't read ${BOARD_URLS[ats].replaceAll("{token}", token)}: ${(e as Error).message}`);
           });
           found = [{ ats, token, jobs: jobs.length }];
         } else {
@@ -207,7 +211,7 @@ export function tools(deps: Deps): Tool[] {
         }
         const pick = found[0];
         const added = await deps.watchlist.add({ ats: pick.ats, token: pick.token, name, addedAt: new Date().toISOString() });
-        return { text: `${added ? "Watching" : "Already watching"} ${name} (${pick.ats}: ${BOARD_URLS[pick.ats].replace("{token}", pick.token)}), ${pick.jobs} open job(s). search_jobs now checks it.` };
+        return { text: `${added ? "Watching" : "Already watching"} ${name} (${pick.ats}: ${BOARD_URLS[pick.ats].replaceAll("{token}", pick.token)}), ${pick.jobs} open job(s). search_jobs now checks it.` };
       },
     },
 
@@ -236,7 +240,69 @@ export function tools(deps: Deps): Tool[] {
       async handler() {
         const all = await deps.watchlist.list();
         if (!all.length) return { text: "The watchlist is empty. Add companies with watch_company." };
-        return { text: `${all.length} watched:\n${all.map((c) => `- ${c.name}: ${c.ats}, ${BOARD_URLS[c.ats].replace("{token}", c.token)}`).join("\n")}` };
+        return { text: `${all.length} watched:\n${all.map((c) => `- ${c.name}: ${c.ats}, ${BOARD_URLS[c.ats].replaceAll("{token}", c.token)}`).join("\n")}` };
+      },
+    },
+
+    {
+      name: "watch_region_employers",
+      title: "Watch tech employers in Malaysia or the UAE",
+      description:
+        "Check a built-in list of tech employers with offices in Malaysia (my) or the UAE (ae) and add to the watchlist " +
+        "each one whose public career board currently has jobs in that country. Their main job boards (JobStreet, Hiredly, " +
+        "Bayt, GulfTalent, government portals) have no public API, so this is how their employers get into search_jobs. " +
+        "Takes a minute or two. Use dry_run to see what would be added.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          region: { type: "string", enum: Object.keys(REGION_PRESETS), description: "my = Malaysia, ae = United Arab Emirates" },
+          dry_run: { type: "boolean", description: "Only report, don't change the watchlist" },
+        },
+        required: ["region"],
+        additionalProperties: false,
+      },
+      readOnly: false,
+      async handler(args) {
+        const region = str(args.region, 2)?.toLowerCase();
+        const preset = region ? REGION_PRESETS[region] : undefined;
+        if (!region || !preset) throw new ToolError(`region must be one of ${Object.keys(REGION_PRESETS).join(", ")}.`);
+        const dry = bool(args.dry_run) ?? false;
+        const watched = await deps.watchlist.list();
+        const added: string[] = [];
+        const already: string[] = [];
+        const elsewhere: string[] = [];
+        const none: string[] = [];
+        const names = preset.companies;
+        for (let i = 0; i < names.length; i += 2) {
+          await Promise.all(names.slice(i, i + 2).map(async (name) => {
+            const boards = await findBoardsWithJobs(deps.http, name, [...ATS], tokenGuesses(name, true));
+            const local = boards
+              .map((b) => ({ ...b, here: b.list.filter((j) => inCountry(j.location, region)).length }))
+              .filter((b) => b.here > 0)
+              .sort((a, b) => b.here - a.here)[0];
+            if (!local) {
+              (boards.some((b) => b.jobs > 0) ? elsewhere : none).push(name);
+              return;
+            }
+            const line = `${name} (${local.ats}: ${BOARD_URLS[local.ats].replaceAll("{token}", local.token)}): ${local.here} job(s) in ${preset.label}`;
+            if (watched.some((c) => c.ats === local.ats && c.token.toLowerCase() === local.token.toLowerCase())) {
+              already.push(line);
+            } else {
+              if (!dry) await deps.watchlist.add({ ats: local.ats, token: local.token, name, addedAt: new Date().toISOString() });
+              added.push(line);
+            }
+          }));
+        }
+        return {
+          text: [
+            `${preset.label}: checked ${names.length} employers.`,
+            added.length ? `${dry ? "Would add" : "Now watching"} ${added.length}:\n${added.map((l) => `- ${l}`).join("\n")}` : "",
+            already.length ? `Already watching:\n${already.map((l) => `- ${l}`).join("\n")}` : "",
+            elsewhere.length ? `Public board, but no jobs in ${preset.label} right now: ${elsewhere.join(", ")}.` : "",
+            none.length ? `No public board found (Workday, SuccessFactors or own portal; check their careers page): ${none.join(", ")}.` : "",
+            "Add others with watch_company.",
+          ].filter(Boolean).join("\n\n"),
+        };
       },
     },
   ];
@@ -259,8 +325,12 @@ async function searchCompanies(deps: Deps, q: Query): Promise<Job[]> {
 }
 
 async function findBoards(http: Http, name: string, systems: Ats[], tokens: string[]) {
+  return (await findBoardsWithJobs(http, name, systems, tokens)).map(({ list, ...b }) => b);
+}
+
+async function findBoardsWithJobs(http: Http, name: string, systems: Ats[], tokens: string[]) {
   const tries = systems.flatMap((ats) => tokens.map((token) => ({ ats, token })));
-  const results = await Promise.allSettled(tries.map((t) => fetchBoard(http, { ...t, name }).then((jobs) => ({ ...t, jobs: jobs.length }))));
+  const results = await Promise.allSettled(tries.map((t) => fetchBoard(http, { ...t, name }).then((list) => ({ ...t, jobs: list.length, list }))));
   // A board that answers with zero jobs may still be the company (nothing open right now); keep it.
   return results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
 }

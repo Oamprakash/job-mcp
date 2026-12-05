@@ -1,7 +1,7 @@
 // Company career boards with public feeds (Greenhouse, Lever, Ashby, Workable, Recruitee, Personio), and the
 // local watchlist of companies to check on every search.
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { asArray, clean, decodeEntities, htmlToText, toIso, type Http, type Job } from "./core.ts";
@@ -154,9 +154,17 @@ export const dataDir = () => process.env.JOB_MCP_DIR || join(homedir(), ".job-se
 
 export class Watchlist {
   private readonly file: string;
+  /** Changes run one at a time, so two adds at once can't overwrite each other. */
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(dir: string = dataDir()) {
     this.file = join(dir, "companies.json");
+  }
+
+  private serial<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(work, work);
+    this.queue = next.catch(() => undefined);
+    return next;
   }
 
   async list(): Promise<Company[]> {
@@ -169,31 +177,41 @@ export class Watchlist {
     }
   }
 
-  async add(c: Company): Promise<boolean> {
-    const all = await this.list();
-    if (all.some((x) => x.ats === c.ats && x.token.toLowerCase() === c.token.toLowerCase())) return false;
-    await this.save([...all, c]);
-    return true;
+  add(c: Company): Promise<boolean> {
+    return this.serial(async () => {
+      const all = await this.list();
+      if (all.some((x) => x.ats === c.ats && x.token.toLowerCase() === c.token.toLowerCase())) return false;
+      await this.save([...all, c]);
+      return true;
+    });
   }
 
-  async remove(match: (c: Company) => boolean): Promise<Company[]> {
-    const all = await this.list();
-    const removed = all.filter(match);
-    if (removed.length) await this.save(all.filter((c) => !match(c)));
-    return removed;
+  remove(match: (c: Company) => boolean): Promise<Company[]> {
+    return this.serial(async () => {
+      const all = await this.list();
+      const removed = all.filter(match);
+      if (removed.length) await this.save(all.filter((c) => !match(c)));
+      return removed;
+    });
   }
 
+  /** Write a temp file and rename it over the old one, so a crash never leaves half a file. */
   private async save(all: Company[]) {
     await mkdir(join(this.file, ".."), { recursive: true });
-    await writeFile(this.file, JSON.stringify(all, null, 2) + "\n");
+    const tmp = `${this.file}.${process.pid}.tmp`;
+    await writeFile(tmp, JSON.stringify(all, null, 2) + "\n");
+    await rename(tmp, this.file);
   }
 }
 
-/** Board ids worth trying for a company name: "N26 GmbH" → n26, n26gmbh, n26-gmbh. */
-export function tokenGuesses(name: string): string[] {
+/**
+ * Board ids worth trying for a company name: "N26 GmbH" → n26, n26gmbh, n26-gmbh. With strict, a multi-word name
+ * never falls back to its first word alone ("Wio Bank" won't try "wio"), to avoid other companies' boards.
+ */
+export function tokenGuesses(name: string, strict = false): string[] {
   const base = name.toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/&/g, "and");
   const words = base.replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(Boolean);
   const core = words.filter((w) => !["gmbh", "ag", "inc", "ltd", "llc", "bv", "nv", "se", "sdn", "bhd", "plc", "co", "the", "group", "technologies", "technology"].includes(w));
   const sets = [core, words].filter((w) => w.length);
-  return [...new Set(sets.flatMap((w) => [w.join(""), w.join("-"), w[0]]).filter((t) => t && validToken(t)))].slice(0, 5);
+  return [...new Set(sets.flatMap((w) => [w.join(""), w.join("-"), ...(strict && w.length > 1 ? [] : [w[0]])]).filter((t) => t && validToken(t)))].slice(0, 5);
 }

@@ -72,7 +72,7 @@ test("protocol: handshake, tool list, notifications and errors", async () => {
   assert.equal(init.result.serverInfo.name, "job-search");
   assert.equal(await server.handleLine('{"jsonrpc":"2.0","method":"notifications/initialized"}'), null);
   const list = JSON.parse((await server.handleLine('{"jsonrpc":"2.0","id":2,"method":"tools/list"}'))!);
-  assert.deepEqual(list.result.tools.map((t: any) => t.name), ["search_jobs", "get_job", "list_sources", "watch_company", "unwatch_company", "list_watched_companies"]);
+  assert.deepEqual(list.result.tools.map((t: any) => t.name), ["search_jobs", "get_job", "list_sources", "watch_company", "unwatch_company", "list_watched_companies", "watch_region_employers"]);
   assert.equal(JSON.parse((await server.handleLine("{oops"))!).error.code, -32700);
   assert.equal(JSON.parse((await server.handleLine('{"jsonrpc":"2.0","id":3,"method":"resources/list"}'))!).error.code, -32601);
   assert.equal(JSON.parse((await server.handleLine('{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"nope"}}'))!).error.code, -32602);
@@ -81,6 +81,7 @@ test("protocol: handshake, tool list, notifications and errors", async () => {
 test("search_jobs merges sources, filters, dedupes, and remembers jobs for get_job", async () => {
   delete process.env.ADZUNA_APP_ID;
   delete process.env.JOOBLE_API_KEY;
+  delete process.env.JOOBLE_KEYS;
   const { call } = await setup(ROUTES);
   const { text } = await call("search_jobs", { query: "android", country: "de" });
 
@@ -113,7 +114,7 @@ test("sources can be picked, failing ones are reported, keyed ones say what they
   assert.equal((await call("search_jobs", {})).isError, true);
 
   const listed = (await call("list_sources")).text;
-  assert.match(listed, /jooble — Jooble: OFF \(set JOOBLE_API_KEY/);
+  assert.match(listed, /jooble — Jooble: OFF \(set JOOBLE_KEYS \(e\.g\. my:KEY,ae:KEY\) or JOOBLE_API_KEY\)/);
   assert.match(listed, /arbeitnow — Arbeitnow: on/);
 });
 
@@ -166,4 +167,90 @@ test("stdio: the real entry point answers over stdin/stdout", async () => {
   assert.equal(lines.length, 2, "two replies; the notification gets none");
   assert.equal(lines[0].result.serverInfo.name, "job-search");
   assert.match(lines[1].result.content[0].text, /empty/);
+});
+
+test("a city sets the country; Jooble uses the key for that country's site", async () => {
+  process.env.JOOBLE_KEYS = "my:MYKEY, ae:AEKEY";
+  try {
+    const bodies: string[] = [];
+    const { call, net } = await setup({
+      "https://ae.jooble.org/api/AEKEY": (_url: string, init?: RequestInit) => {
+        bodies.push(String(init?.body));
+        return { jobs: [{ id: 1, title: "Senior Android Developer", location: "Dubai", snippet: "Kotlin", link: "https://ae.jooble.org/desc/1", company: "Careem", updated: day(1) }] };
+      },
+      "https://remotive.com/api/remote-jobs": { jobs: [
+        { id: 7, url: "https://remotive.com/7", title: "Android Engineer", company_name: "Gulf Remote", publication_date: day(1), candidate_required_location: "MENA", description: "" },
+        { id: 8, url: "https://remotive.com/8", title: "Android Engineer", company_name: "US Only Inc", publication_date: day(1), candidate_required_location: "USA", description: "" },
+      ] },
+    });
+    const r = await call("search_jobs", { query: "android", location: "Dubai", sources: ["jooble", "remotive", "jobsuche"] });
+    assert.match(r.text, /for "android" in Dubai \(ae, from "Dubai"\)/);
+    assert.match(r.text, /\[jooble\] Senior Android Developer — Careem · Dubai/);
+    assert.match(r.text, /Gulf Remote/);
+    assert.doesNotMatch(r.text, /US Only Inc/);
+    assert.match(r.text, /jobsuche 0/, "Germany's board isn't asked about Dubai");
+    assert.deepEqual(JSON.parse(bodies[0]), { keywords: "android", location: "Dubai", page: "1" });
+    assert.ok(!net.calls.some((u) => u.includes("my.jooble.org")));
+    assert.ok(!net.calls.some((u) => u.includes("arbeitsagentur")));
+  } finally {
+    delete process.env.JOOBLE_KEYS;
+  }
+});
+
+test("watch_region_employers adds employers whose public board has jobs in that country", async () => {
+  const gh = (jobs: Array<[string, string]>) => ({ jobs: jobs.map(([title, loc], i) => ({ id: i + 1, title, absolute_url: `https://boards.greenhouse.io/x/jobs/${i + 1}`, location: { name: loc }, first_published: day(2), content: "" })) });
+  const { call, dir, net } = await setup({
+    "https://boards-api.greenhouse.io/v1/boards/careem/": gh([["Senior Android Engineer", "Dubai, United Arab Emirates"], ["Backend Engineer", "Berlin"]]),
+    "https://api.lever.co/v0/postings/kitopi?": [{ id: "k1", text: "Android Lead", hostedUrl: "https://jobs.lever.co/kitopi/k1", categories: { location: "Dubai" }, createdAt: NOW }],
+    "https://boards-api.greenhouse.io/v1/boards/anghami/": gh([["Engineer", "Beirut, Lebanon"]]),
+    // A different "Rain" on Greenhouse with no UAE jobs must not be added.
+    "https://boards-api.greenhouse.io/v1/boards/rain/": gh([["Engineer", "San Francisco, CA"]]),
+  });
+
+  const dry = await call("watch_region_employers", { region: "ae", dry_run: true });
+  assert.match(dry.text, /Would add 2:/);
+  assert.match(dry.text, /- Careem \(greenhouse: boards\.greenhouse\.io\/careem or job-boards\.greenhouse\.io\/careem\): 1 job\(s\) in United Arab Emirates/);
+  assert.match(dry.text, /- Kitopi \(lever: jobs\.lever\.co\/kitopi\): 1 job/);
+  assert.match(dry.text, /no jobs in United Arab Emirates right now: .*Anghami/);
+  assert.match(dry.text, /no jobs in United Arab Emirates right now: .*Rain/);
+  assert.match(dry.text, /No public board found .*Talabat/);
+  await assert.rejects(readFile(join(dir, "companies.json"), "utf8"), "dry run writes nothing");
+  // Multi-word names never fall back to their first word ("Wio Bank" doesn't try "wio").
+  assert.ok(!net.calls.some((u) => /boards\/wio\//.test(u)));
+  assert.ok(net.calls.some((u) => /boards\/wiobank\//.test(u)));
+
+  const real = await call("watch_region_employers", { region: "ae" });
+  assert.match(real.text, /Now watching 2:/);
+  const saved = JSON.parse(await readFile(join(dir, "companies.json"), "utf8"));
+  assert.deepEqual(saved.map((c: any) => `${c.ats}:${c.token}`).sort(), ["greenhouse:careem", "lever:kitopi"]);
+  assert.match((await call("watch_region_employers", { region: "ae" })).text, /Already watching:\n- Careem/);
+
+  const found = await call("search_jobs", { query: "android", location: "Dubai", sources: ["companies"] });
+  assert.match(found.text, /Senior Android Engineer — Careem · Dubai/);
+  assert.match(found.text, /Android Lead — Kitopi · Dubai/);
+  assert.equal((await call("watch_region_employers", { region: "us" })).isError, true);
+});
+
+test("the remote RSS/JSON boards plug into search_jobs and respect the country", async () => {
+  const rss = (items: string) => `<rss><channel>${items}</channel></rss>`;
+  const { call } = await setup({
+    "https://weworkremotely.com/remote-jobs.rss": rss(`
+      <item><title>Toggl: Senior Android Engineer</title><region>Anywhere in the World</region><pubDate>${new Date(NOW - 86_400_000).toUTCString()}</pubDate>
+        <link>https://weworkremotely.com/remote-jobs/toggl-android</link><description>Kotlin</description></item>
+      <item><title>Acme: Android Developer</title><region>USA Only</region><pubDate>${new Date(NOW - 86_400_000).toUTCString()}</pubDate>
+        <link>https://weworkremotely.com/remote-jobs/acme-android</link><description>Kotlin</description></item>`),
+    "https://www.workingnomads.com/api/exposed_jobs/": [
+      { url: "https://www.workingnomads.com/job/go/1/", title: "Android Engineer", company_name: "Lemon.io", tags: "android", location: "APAC", pub_date: day(2), description: "" },
+    ],
+    "https://www.realworkfromanywhere.com/rss.xml": rss(`<item><title><![CDATA[Android Lead (Remote) at Nomad Co]]></title><author><![CDATA[Nomad Co]]></author>
+      <link>https://www.realworkfromanywhere.com/jobs/android-lead-1</link><pubDate>${new Date(NOW - 3 * 86_400_000).toUTCString()}</pubDate><description><![CDATA[x]]></description></item>`),
+    "https://nodesk.co/remote-jobs/index.xml": rss(`<item><title>Backend Engineer at Other</title><link>https://nodesk.co/remote-jobs/x/</link><pubDate>${new Date(NOW).toUTCString()}</pubDate><description>y</description></item>`),
+  });
+  const r = await call("search_jobs", { query: "android", country: "my", sources: ["weworkremotely", "workingnomads", "realworkfromanywhere", "nodesk"] });
+  assert.match(r.text, /By source: weworkremotely 1, workingnomads 1, realworkfromanywhere 1, nodesk 0\./);
+  assert.match(r.text, /\[weworkremotely\] Senior Android Engineer — Toggl/);
+  assert.doesNotMatch(r.text, /Acme/, "USA-only job is dropped for Malaysia");
+  assert.match(r.text, /\[workingnomads\] Android Engineer — Lemon\.io · Remote \(APAC\)/);
+  assert.match(r.text, /\[realworkfromanywhere\] Android Lead — Nomad Co · Remote \(anywhere\)/);
+  assert.match(r.text, /link back to We Work Remotely/);
 });

@@ -230,3 +230,27 @@ test("watch_region_employers adds employers whose public board has jobs in that 
   assert.match(found.text, /Android Lead — Kitopi · Dubai/);
   assert.equal((await call("watch_region_employers", { region: "us" })).isError, true);
 });
+
+test("the remote RSS/JSON boards plug into search_jobs and respect the country", async () => {
+  const rss = (items: string) => `<rss><channel>${items}</channel></rss>`;
+  const { call } = await setup({
+    "https://weworkremotely.com/remote-jobs.rss": rss(`
+      <item><title>Toggl: Senior Android Engineer</title><region>Anywhere in the World</region><pubDate>${new Date(NOW - 86_400_000).toUTCString()}</pubDate>
+        <link>https://weworkremotely.com/remote-jobs/toggl-android</link><description>Kotlin</description></item>
+      <item><title>Acme: Android Developer</title><region>USA Only</region><pubDate>${new Date(NOW - 86_400_000).toUTCString()}</pubDate>
+        <link>https://weworkremotely.com/remote-jobs/acme-android</link><description>Kotlin</description></item>`),
+    "https://www.workingnomads.com/api/exposed_jobs/": [
+      { url: "https://www.workingnomads.com/job/go/1/", title: "Android Engineer", company_name: "Lemon.io", tags: "android", location: "APAC", pub_date: day(2), description: "" },
+    ],
+    "https://www.realworkfromanywhere.com/rss.xml": rss(`<item><title><![CDATA[Android Lead (Remote) at Nomad Co]]></title><author><![CDATA[Nomad Co]]></author>
+      <link>https://www.realworkfromanywhere.com/jobs/android-lead-1</link><pubDate>${new Date(NOW - 3 * 86_400_000).toUTCString()}</pubDate><description><![CDATA[x]]></description></item>`),
+    "https://nodesk.co/remote-jobs/index.xml": rss(`<item><title>Backend Engineer at Other</title><link>https://nodesk.co/remote-jobs/x/</link><pubDate>${new Date(NOW).toUTCString()}</pubDate><description>y</description></item>`),
+  });
+  const r = await call("search_jobs", { query: "android", country: "my", sources: ["weworkremotely", "workingnomads", "realworkfromanywhere", "nodesk"] });
+  assert.match(r.text, /By source: weworkremotely 1, workingnomads 1, realworkfromanywhere 1, nodesk 0\./);
+  assert.match(r.text, /\[weworkremotely\] Senior Android Engineer — Toggl/);
+  assert.doesNotMatch(r.text, /Acme/, "USA-only job is dropped for Malaysia");
+  assert.match(r.text, /\[workingnomads\] Android Engineer — Lemon\.io · Remote \(APAC\)/);
+  assert.match(r.text, /\[realworkfromanywhere\] Android Lead — Nomad Co · Remote \(anywhere\)/);
+  assert.match(r.text, /link back to We Work Remotely/);
+});

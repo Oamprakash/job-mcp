@@ -1,6 +1,6 @@
 // Public job sources. Each normalizes its results to Job; parse functions are exported for the tests.
 
-import { asArray, clean, htmlToText, matchesText, salaryText, toIso, type Http, type Job, type Query, type Source } from "./core.ts";
+import { asArray, clean, decodeEntities, htmlToText, matchesText, salaryText, toIso, type Http, type Job, type Query, type Source } from "./core.ts";
 import { countryName, inCountry, openTo } from "./geo.ts";
 
 const enc = encodeURIComponent;
@@ -238,6 +238,175 @@ const himalayas: Source = {
 };
 
 // ---------------------------------------------------------------------------------------------------------------
+// More remote boards with public feeds: We Work Remotely (RSS), Working Nomads (JSON), Real Work From Anywhere (RSS),
+// NoDesk (RSS).
+
+export interface RssItem {
+  title: string;
+  link: string;
+  guid: string;
+  pubDate?: string;
+  description: string;
+  region?: string;
+  category?: string;
+  author?: string;
+}
+
+/** The few RSS tags job feeds use, without an XML library. */
+export function parseRss(xml: string): RssItem[] {
+  const tag = (block: string, t: string) => {
+    const m = block.match(new RegExp(`<${t}(?:\\s[^>]*)?>([\\s\\S]*?)</${t}>`));
+    if (!m) return "";
+    const raw = m[1].trim();
+    const cdata = raw.match(/^<!\[CDATA\[([\s\S]*?)\]\]>$/);
+    return cdata ? cdata[1].trim() : decodeEntities(raw).trim();
+  };
+  return [...xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/g)].flatMap(([, b]): RssItem[] => {
+    const link = tag(b, "link") || tag(b, "guid");
+    const title = tag(b, "title");
+    if (!title || !/^https?:\/\//.test(link)) return [];
+    return [{
+      title: htmlToText(title), link, guid: tag(b, "guid") || link, pubDate: tag(b, "pubDate") || undefined,
+      description: tag(b, "description"), region: tag(b, "region") || undefined,
+      category: tag(b, "category") || undefined, author: tag(b, "author") || undefined,
+    }];
+  });
+}
+
+/** "Senior Android Engineer at Acme" → role and company (the last " at "). */
+export function splitAt(title: string): { role: string; company: string } {
+  const i = title.lastIndexOf(" at ");
+  return i > 0 ? { role: title.slice(0, i).trim(), company: title.slice(i + 4).trim() } : { role: title, company: "" };
+}
+
+const slugOf = (url: string) => url.replace(/[?#].*$/, "").replace(/\/+$/, "").split("/").pop() || url;
+
+export function parseWeWorkRemotely(xml: string): Job[] {
+  return parseRss(xml).map((it) => {
+    // Titles read "Company: Role".
+    const i = it.title.indexOf(": ");
+    const [company, title] = i > 0 ? [it.title.slice(0, i), it.title.slice(i + 2)] : ["Unknown", it.title];
+    return {
+      id: `weworkremotely:${slugOf(it.link)}`,
+      source: "weworkremotely",
+      title: title.trim(),
+      company: company.trim() || "Unknown",
+      location: `Remote (${it.region || "worldwide"})`,
+      remote: true,
+      url: it.link,
+      postedAt: toIso(it.pubDate),
+      description: htmlToText(it.description),
+      tags: it.category ? [it.category] : undefined,
+      attribution: "Via We Work Remotely (weworkremotely.com); link back to We Work Remotely.",
+    };
+  });
+}
+
+const weworkremotely: Source = {
+  id: "weworkremotely",
+  name: "We Work Remotely",
+  coverage: "Remote jobs worldwide, one of the largest remote boards (newest listings across all categories)",
+  terms: "Public RSS feed, no key. Anyone can use it; attribute links back to We Work Remotely.",
+  unavailable: () => null,
+  async search(q, http) {
+    const xml = await http.text("https://weworkremotely.com/remote-jobs.rss", { ttlMinutes: 120 });
+    return parseWeWorkRemotely(xml).filter((j) => matchesText(`${j.title} ${(j.tags ?? []).join(" ")}`, q.text) && openTo(remoteArea(j), q.country));
+  },
+};
+
+export function parseWorkingNomads(body: any): Job[] {
+  return asArray(body).flatMap((j): Job[] => {
+    if (!j?.url || !j?.title) return [];
+    const id = String(j.url).match(/\/job\/go\/(\d+)/)?.[1] ?? slugOf(String(j.url));
+    return [{
+      id: `workingnomads:${id}`,
+      source: "workingnomads",
+      title: clean(j.title),
+      company: clean(j.company_name) || "Unknown",
+      location: `Remote (${clean(j.location) || "worldwide"})`,
+      remote: true,
+      url: j.url,
+      postedAt: toIso(j.pub_date),
+      description: htmlToText(j.description),
+      tags: typeof j.tags === "string" ? j.tags.split(",").map(clean).filter(Boolean) : undefined,
+      attribution: "Via Working Nomads (workingnomads.com).",
+    }];
+  });
+}
+
+const workingnomads: Source = {
+  id: "workingnomads",
+  name: "Working Nomads",
+  coverage: "Remote jobs worldwide, curated; many in development",
+  terms: "Public JSON feed of current jobs, no key. Credit Working Nomads and link to the job.",
+  unavailable: () => null,
+  async search(q, http) {
+    const body = await http.json("https://www.workingnomads.com/api/exposed_jobs/", { ttlMinutes: 120 });
+    return parseWorkingNomads(body).filter((j) => matchesText(`${j.title} ${(j.tags ?? []).join(" ")}`, q.text) && openTo(remoteArea(j), q.country));
+  },
+};
+
+export function parseRealWorkFromAnywhere(xml: string): Job[] {
+  return parseRss(xml).map((it) => {
+    const { role, company } = splitAt(it.title);
+    return {
+      id: `realworkfromanywhere:${slugOf(it.link)}`,
+      source: "realworkfromanywhere",
+      title: role.replace(/\s*\(remote\)\s*$/i, ""),
+      company: it.author || company || "Unknown",
+      location: "Remote (anywhere)",
+      remote: true,
+      url: it.link,
+      postedAt: toIso(it.pubDate),
+      description: htmlToText(it.description),
+      attribution: "Via Real Work From Anywhere (realworkfromanywhere.com).",
+    };
+  });
+}
+
+const realworkfromanywhere: Source = {
+  id: "realworkfromanywhere",
+  name: "Real Work From Anywhere",
+  coverage: "Only fully location-independent remote jobs (no 'US only'), so all are open from India, Malaysia, the UAE…",
+  terms: "Public RSS feed, no key. Credit Real Work From Anywhere and link to the job.",
+  unavailable: () => null,
+  async search(q, http) {
+    const xml = await http.text("https://www.realworkfromanywhere.com/rss.xml", { ttlMinutes: 180 });
+    return parseRealWorkFromAnywhere(xml).filter((j) => matchesText(j.title, q.text));
+  },
+};
+
+export function parseNoDesk(xml: string): Job[] {
+  return parseRss(xml).map((it) => {
+    const { role, company } = splitAt(it.title);
+    return {
+      id: `nodesk:${slugOf(it.link)}`,
+      source: "nodesk",
+      title: role,
+      company: company || "Unknown",
+      location: "Remote",
+      remote: true,
+      url: it.link,
+      postedAt: toIso(it.pubDate),
+      description: htmlToText(it.description) + " (NoDesk's feed has a summary; open the link for where it's open to.)",
+      attribution: "Via NoDesk (nodesk.co).",
+    };
+  });
+}
+
+const nodesk: Source = {
+  id: "nodesk",
+  name: "NoDesk",
+  coverage: "Hand-picked remote jobs at remote-first companies (the feed doesn't say which countries; check each job)",
+  terms: "Public RSS feed, no key, free. Credit NoDesk and link to the job.",
+  unavailable: () => null,
+  async search(q, http) {
+    const xml = await http.text("https://nodesk.co/remote-jobs/index.xml", { ttlMinutes: 180 });
+    return parseNoDesk(xml).filter((j) => matchesText(j.title, q.text));
+  },
+};
+
+// ---------------------------------------------------------------------------------------------------------------
 // Hacker News "Who is hiring?" (monthly thread), via the public Algolia HN Search API.
 
 export function parseHnComments(body: any, storyId: string): Job[] {
@@ -392,4 +561,4 @@ const jooble: Source = {
   },
 };
 
-export const SOURCES: Source[] = [arbeitnow, jobsuche, himalayas, remotive, remoteok, jobicy, hn, adzuna, jooble];
+export const SOURCES: Source[] = [arbeitnow, jobsuche, himalayas, remotive, remoteok, jobicy, weworkremotely, workingnomads, realworkfromanywhere, nodesk, hn, adzuna, jooble];

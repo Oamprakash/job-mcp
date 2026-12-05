@@ -42,7 +42,7 @@ export function tools(deps: Deps): Tool[] {
       title: "Search jobs everywhere",
       description:
         "Search all free public job sources at once and get one deduplicated list, newest first: Germany's federal job " +
-        "board, Arbeitnow (Europe), remote boards (Himalayas, Remotive, Remote OK, Jobicy), the Hacker News hiring thread, " +
+        "board, Arbeitnow (Europe), remote boards (Himalayas, Remotive, Remote OK, Jobicy, We Work Remotely, Working Nomads, Real Work From Anywhere, NoDesk), the Hacker News hiring thread, " +
         "Adzuna when its key is set, and the career boards of companies on the user's watchlist. Each result has " +
         "an id for get_job, the link to apply, and its source. Use only_new for a daily check that shows only jobs not seen before.",
       inputSchema: {

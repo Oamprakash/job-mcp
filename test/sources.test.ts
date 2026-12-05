@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { htmlToText, matchesText, withinDays } from "../src/core.ts";
 import { countryForPlace, inCountry, openTo } from "../src/geo.ts";
-import { joobleTarget, parseAdzuna, parseArbeitnow, parseHimalayas, parseHnComments, parseJobicy, parseJobsuche, parseJooble, parseRemoteOk, parseRemotive } from "../src/sources.ts";
+import { joobleTarget, parseNoDesk, parseRealWorkFromAnywhere, parseRss, parseWeWorkRemotely, parseWorkingNomads, splitAt, parseAdzuna, parseArbeitnow, parseHimalayas, parseHnComments, parseJobicy, parseJobsuche, parseJooble, parseRemoteOk, parseRemotive } from "../src/sources.ts";
 import { parseAshby, parseGreenhouse, parseLever, parsePersonio, parseRecruitee, parseWorkable, tokenGuesses } from "../src/companies.ts";
 
 test("html becomes readable text, including Greenhouse's escaped HTML", () => {
@@ -204,4 +204,68 @@ test("places map to countries; Jooble picks the right site and key", () => {
   assert.deepEqual(joobleTarget("de", { ...env, JOOBLE_API_KEY: "G" }), { host: "jooble.org", key: "G" });
   assert.equal(joobleTarget("de", { JOOBLE_API_KEY: "G", JOOBLE_HOST: "my.jooble.org" }), null, "a Malaysia key isn't used for Germany");
   assert.deepEqual(joobleTarget(undefined, { JOOBLE_API_KEY: "G", JOOBLE_HOST: "https://my.jooble.org/" }), { host: "my.jooble.org", key: "G" });
+});
+
+test("more remote boards: We Work Remotely, Working Nomads, Real Work From Anywhere, NoDesk", () => {
+  const wwr = parseWeWorkRemotely(`<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel>
+<title>We Work Remotely: Remote jobs in design, programming, marketing and more</title>
+<item>
+  <title>Toggl: Senior Android Engineer</title>
+  <region>Anywhere in the World</region>
+  <category>Full-Stack Programming</category>
+  <description>&lt;p&gt;&lt;strong&gt;Headquarters:&lt;/strong&gt; Tallinn&lt;/p&gt;&lt;p&gt;Kotlin &amp;amp; Compose&lt;/p&gt;</description>
+  <pubDate>Fri, 04 Dec 2026 21:41:10 +0000</pubDate>
+  <guid>https://weworkremotely.com/remote-jobs/toggl-senior-android-engineer</guid>
+  <link>https://weworkremotely.com/remote-jobs/toggl-senior-android-engineer</link>
+</item>
+<item><title>No link</title></item>
+</channel></rss>`);
+  assert.equal(wwr.length, 1);
+  assert.deepEqual(
+    [wwr[0].id, wwr[0].company, wwr[0].title, wwr[0].location, wwr[0].postedAt],
+    ["weworkremotely:toggl-senior-android-engineer", "Toggl", "Senior Android Engineer", "Remote (Anywhere in the World)", "2026-12-04T21:41:10.000Z"],
+  );
+  assert.equal(wwr[0].description, "Headquarters: Tallinn\n\nKotlin & Compose");
+
+  const wn = parseWorkingNomads([
+    { url: "https://www.workingnomads.com/job/go/2068767/", title: "Senior Android Developer", description: "<p>Kotlin</p>", company_name: "Lemon.io",
+      category_name: "Development", tags: "android, kotlin,mobile", location: "Europe, LATAM, APAC, the U.S., Canada", pub_date: "2026-12-03T07:15:02-05:00" },
+    { title: "no url" },
+  ]);
+  assert.equal(wn.length, 1);
+  assert.deepEqual([wn[0].id, wn[0].tags, wn[0].location], ["workingnomads:2068767", ["android", "kotlin", "mobile"], "Remote (Europe, LATAM, APAC, the U.S., Canada)"]);
+
+  const rwfa = parseRealWorkFromAnywhere(`<rss><channel><title>Remote Jobs - Real Work From Anywhere</title>
+<item>
+  <title><![CDATA[Android Developer (Remote) at MEYA HOLDINGS LTD]]></title>
+  <description><![CDATA[<p>Build our <b>Kotlin</b> app.</p>]]></description>
+  <link>https://www.realworkfromanywhere.com/jobs/android-developer-remote-meya-holdings-ltd-4379</link>
+  <guid>https://www.realworkfromanywhere.com/jobs/android-developer-remote-meya-holdings-ltd-4379</guid>
+  <pubDate>Tue, 24 Nov 2026 15:28:47 GMT</pubDate>
+  <author><![CDATA[MEYA HOLDINGS LTD]]></author>
+  <enclosure url="https://img.realworkfromanywhere.com/meya.jpg" type="image/jpeg" length="0" />
+</item></channel></rss>`);
+  assert.deepEqual([rwfa[0].title, rwfa[0].company, rwfa[0].description], ["Android Developer", "MEYA HOLDINGS LTD", "Build our Kotlin app."]);
+
+  const nd = parseNoDesk(`<rss><channel><item>
+  <title>Senior Mobile Engineer - (Contract) at Bounteous</title>
+  <description>Bounteous is a global AI Services firm…</description>
+  <pubDate>Fri, 04 Dec 2026 21:00:04 +0200</pubDate>
+  <guid>https://nodesk.co/remote-jobs/bounteous-senior-mobile-engineer-contract/</guid>
+  <link>https://nodesk.co/remote-jobs/bounteous-senior-mobile-engineer-contract/</link>
+</item></channel></rss>`);
+  assert.deepEqual([nd[0].id, nd[0].title, nd[0].company], ["nodesk:bounteous-senior-mobile-engineer-contract", "Senior Mobile Engineer - (Contract)", "Bounteous"]);
+
+  assert.deepEqual(splitAt("Data at Scale Engineer at Acme"), { role: "Data at Scale Engineer", company: "Acme" });
+  assert.deepEqual(splitAt("Engineer"), { role: "Engineer", company: "" });
+  assert.equal(parseRss("<rss><channel></channel></rss>").length, 0);
+
+  // Region texts these boards use.
+  assert.ok(openTo("Anywhere in the World", "my"));
+  assert.ok(openTo("Worldwide only", "ae"));
+  assert.ok(!openTo("USA Only", "my"));
+  assert.ok(!openTo("Europe Only", "my"));
+  assert.ok(openTo("Europe Only", "de"));
+  assert.ok(openTo("Europe, LATAM, APAC, the U.S., Canada", "in"));
 });

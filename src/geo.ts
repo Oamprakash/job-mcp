@@ -62,7 +62,9 @@ export function countryName(code: string | undefined): string | undefined {
 
 export const knownCountries = (): string[] => Object.keys(COUNTRIES);
 
-const WORLDWIDE = ["worldwide", "anywhere", "global", "remote", "international", "any location", "all countries"];
+// Longest first, so "anywhere in the world" goes before "anywhere".
+const WORLDWIDE = ["anywhere in the world", "work from anywhere", "all countries", "any location", "worldwide", "anywhere", "global", "remote", "international", "in the world"];
+const FILLER = new Set(["only", "in", "the", "of", "and", "or", "from", "fully"]);
 
 /**
  * Whether a remote job whose location text reads like "USA only" or "Europe, APAC" is open to someone in [country].
@@ -78,7 +80,7 @@ export function openTo(locationText: string, country: string | undefined): boole
   if (words.some((w) => containsWord(text, w)) || inCountry(text, country.toLowerCase())) return true;
   // Text naming only other places ("USA", "Americas only") is closed; text that is just "Remote"/"Worldwide" is open.
   const stripped = WORLDWIDE.reduce((t, w) => t.split(w).join(" "), text).replace(/[^a-z]+/g, " ").trim();
-  return stripped === "" || stripped === "only";
+  return stripped.split(" ").every((w) => w === "" || FILLER.has(w));
 }
 
 function containsWord(text: string, word: string): boolean {

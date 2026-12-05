@@ -14,12 +14,16 @@ It runs on your computer over stdio, has **no dependencies** (plain Node 22.18+ 
 | `remotive` | Remotive | Remote, curated (24 h delayed) | none |
 | `remoteok` | Remote OK | Remote, tech-heavy | none |
 | `jobicy` | Jobicy | Remote, last ~7 days | none |
+| `weworkremotely` | We Work Remotely | Remote, one of the largest boards (public RSS) | none |
+| `workingnomads` | Working Nomads | Remote, curated, many dev roles | none |
+| `realworkfromanywhere` | Real Work From Anywhere | Only truly location-independent remote jobs | none |
+| `nodesk` | NoDesk | Hand-picked remote jobs (feed doesn't list countries) | none |
 | `hn` | Hacker News "Who is hiring?" | This month's thread, startups, lots of remote | none |
 | `adzuna` | Adzuna | Aggregator: DE, NL, IN, SG, GB, US… (not Malaysia) | free: `ADZUNA_APP_ID`, `ADZUNA_APP_KEY` |
 | `jooble` | Jooble | Aggregator in 60+ countries, incl. Malaysia and the UAE; one key per country site | free on request: `JOOBLE_KEYS` (e.g. `my:KEY,ae:KEY`) |
 | `companies` | Your watchlist | Greenhouse, Lever, Ashby, Workable, Recruitee and Personio boards of companies you add | none |
 
-Not included on purpose: LinkedIn, Indeed, Naukri, JobStreet, Hiredly, Bayt, GulfTalent, NaukriGulf and Glassdoor (no public API; scraping breaks their terms), government portals such as MYFutureJobs and Dubai Careers (no API), Careerjet (publisher accounts for websites only), SmartRecruiters (API host disallows automated access).
+Not included on purpose: LinkedIn, Indeed, Naukri, JobStreet, Hiredly, Bayt, GulfTalent, NaukriGulf and Glassdoor (no public API; scraping breaks their terms), government portals such as MYFutureJobs and Dubai Careers (no API), Careerjet (publisher accounts for websites only), SmartRecruiters and Jobspresso (they disallow automated access), We Work Remotely's JSON API (needs a token; its public RSS is used instead).
 
 ### Malaysia and the UAE
 
